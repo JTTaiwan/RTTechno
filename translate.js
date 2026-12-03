@@ -1,87 +1,103 @@
-// 翻譯引擎：free（Google 網頁翻譯）、claude（Anthropic SDK）、gemini（REST）
-// 每個引擎回傳 Promise<string>。
+// 日文 ↔ 繁體中文翻譯。依速度排序：
+// 1. device：Chrome 內建離線翻譯（Translator API，有支援的裝置才用，幾十毫秒、免網路）
+// 2. free：Google 網頁翻譯（免金鑰，通常 0.1～0.4 秒）
+// 3. claude：Claude Haiku 5.5（最快的 Claude 模型，較懂口語與敬語，需金鑰）
 
-const SDK_URL = "https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@1.10.0/+esm";
-let claudeClient = null;
-let claudeClientKey = "";
+export const LANG = {
+  ja: { sr: "ja-JP", tr: "ja", dev: "ja", name: "Japanese" },
+  zh: { sr: "zh-TW", tr: "zh-TW", dev: "zh-Hant", name: "Traditional Chinese (Taiwan usage)" },
+};
 
-async function getClaude(key) {
-  if (claudeClient && claudeClientKey === key) return claudeClient;
-  const { default: Anthropic } = await import(SDK_URL);
-  // 金鑰由使用者在自己裝置輸入，請求直接從瀏覽器送到 Anthropic。
-  claudeClient = new Anthropic({ apiKey: key, dangerouslyAllowBrowser: true, maxRetries: 1 });
-  claudeClientKey = key;
-  return claudeClient;
+// ---- 快取：同一句話不重翻（暫譯和定稿常常一模一樣） ----
+const cache = new Map();
+const inflight = new Map();
+const ckey = (from, text) => from + "|" + text;
+function remember(k, v) { cache.set(k, v); if (cache.size > 300) cache.delete(cache.keys().next().value); }
+export const cached = (from, text) => cache.get(ckey(from, text.trim()));
+
+// ---- 1. Chrome 內建離線翻譯 ----
+const devices = {};
+export async function prepareDevice(from, to) {
+  if (!("Translator" in self)) return null;
+  const k = from + to;
+  if (devices[k] !== undefined) return devices[k];
+  devices[k] = null;
+  try {
+    const opts = { sourceLanguage: LANG[from].dev, targetLanguage: LANG[to].dev };
+    const a = await self.Translator.availability(opts);
+    if (a === "unavailable") return null;
+    devices[k] = await self.Translator.create(opts); // 第一次可能需要下載語言包（要使用者點擊觸發）
+  } catch { devices[k] = null; }
+  return devices[k];
 }
 
-function systemPrompt(srcName, tgtName, glossary) {
-  return [
-    `You are a professional simultaneous interpreter. Translate the speaker's words from ${srcName} into ${tgtName}.`,
-    "The input is raw speech-recognition output: it may lack punctuation, contain filler words, or have recognition errors. Infer the intended meaning and produce natural, fluent spoken-style translation with proper punctuation.",
-    "If the target is Chinese, use Traditional Chinese with Taiwan usage (繁體中文、台灣用語).",
-    "Reply with the translation only — no quotes, notes, explanations, or the original text.",
-    glossary ? `Context and terminology from the user:\n${glossary}` : "",
-  ].filter(Boolean).join("\n\n");
-}
-
-async function viaClaude(text, o) {
-  if (!o.claudeKey) throw new Error("請先在設定填入 Claude API 金鑰");
-  const client = await getClaude(o.claudeKey);
-  const ctx = o.context?.length
-    ? `Earlier in this conversation (for context only, do not translate again):\n${o.context.join("\n")}\n\nTranslate this:\n`
-    : "";
-  const params = {
-    model: o.claudeModel,
-    max_tokens: 2048,
-    output_config: { effort: "low" },
-    system: systemPrompt(o.srcName, o.tgtName, o.glossary),
-    messages: [{ role: "user", content: ctx + text }],
-  };
-  let res;
-  if (o.claudeModel === "claude-haiku-5-5") {
-    res = await client.messages.create(params, { signal: o.signal });
-  } else {
-    // 被安全分類器拒絕時，伺服器自動改用備援模型。
-    res = await client.beta.messages.create(
-      { ...params, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" },
-      { signal: o.signal },
-    );
-  }
-  if (res.stop_reason === "refusal") throw new Error("Claude 拒絕翻譯這段內容");
-  return res.content.filter((b) => b.type === "text").map((b) => b.text).join("").trim();
-}
-
-async function viaGemini(text, o) {
-  if (!o.geminiKey) throw new Error("請先在設定填入 Gemini API 金鑰");
-  const model = o.geminiModel || "gemini-2.5-flash";
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-  const res = await fetch(url, {
-    method: "POST",
-    signal: o.signal,
-    headers: { "Content-Type": "application/json", "x-goog-api-key": o.geminiKey },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: systemPrompt(o.srcName, o.tgtName, o.glossary) }] },
-      contents: [{ role: "user", parts: [{ text }] }],
-    }),
-  });
-  if (!res.ok) throw new Error(`Gemini 錯誤 ${res.status}`);
-  const j = await res.json();
-  return (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("").trim();
-}
-
-async function viaFree(text, o) {
+// ---- 2. Google 網頁翻譯 ----
+async function viaFree(text, from, to) {
   const url = "https://translate.googleapis.com/translate_a/single?client=gtx&dt=t"
-    + `&sl=${encodeURIComponent(o.srcTr)}&tl=${encodeURIComponent(o.tgtTr)}&q=${encodeURIComponent(text)}`;
-  const res = await fetch(url, { signal: o.signal });
-  if (!res.ok) throw new Error(`免費翻譯暫時無法使用（${res.status}），可改用 Claude 或 Gemini`);
+    + `&sl=${LANG[from].tr}&tl=${LANG[to].tr}&q=${encodeURIComponent(text)}`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`免費翻譯暫時無法使用（${res.status}），可在設定改用 Claude`);
   const j = await res.json();
   return (j[0] || []).map((x) => x[0]).join("").trim();
 }
 
-export async function translate(text, o) {
-  if (!text.trim()) return "";
-  if (o.srcTr === o.tgtTr) return text;
-  if (o.engine === "claude") return viaClaude(text, o);
-  if (o.engine === "gemini") return viaGemini(text, o);
-  return viaFree(text, o);
+// ---- 3. Claude Haiku 5.5 ----
+const SDK_URL = "https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@1.10.0/+esm";
+let client = null, clientKey = "";
+export async function warmClaude(key) {
+  if (!key) return null;
+  if (client && clientKey === key) return client;
+  const { default: Anthropic } = await import(SDK_URL);
+  client = new Anthropic({ apiKey: key, dangerouslyAllowBrowser: true, maxRetries: 1 });
+  clientKey = key;
+  return client;
+}
+const SYSTEM = {
+  ja: "You interpret for a Taiwanese tourist in Japan talking with shop, restaurant, hotel and station staff. "
+    + "Translate the staff's Japanese (raw speech recognition, may contain errors) into natural Traditional Chinese with Taiwan usage. "
+    + "Keep prices, times and numbers exact. Reply with the translation only.",
+  zh: "You interpret for a Taiwanese tourist in Japan talking with shop, restaurant, hotel and station staff. "
+    + "Translate the tourist's Chinese (raw speech recognition, may contain errors) into short, polite, natural Japanese (です／ます form) that staff understand instantly. "
+    + "Reply with the Japanese translation only.",
+};
+async function viaClaude(text, from, key) {
+  if (!key) throw new Error("請先在設定填入 Claude API 金鑰");
+  const c = await warmClaude(key);
+  const res = await c.messages.create({
+    model: "claude-haiku-5-5",
+    max_tokens: 1024,
+    output_config: { effort: "low" },
+    system: SYSTEM[from],
+    messages: [{ role: "user", content: text }],
+  });
+  if (res.stop_reason === "refusal") throw new Error("Claude 拒絕翻譯這段內容");
+  return res.content.filter((b) => b.type === "text").map((b) => b.text).join("").trim();
+}
+
+// ---- 主入口 ----
+export async function translate(text, from, o = {}) {
+  text = text.trim();
+  if (!text) return "";
+  const to = from === "ja" ? "zh" : "ja";
+  const k = ckey(from, text);
+  if (cache.has(k)) return cache.get(k);
+  if (inflight.has(k)) return inflight.get(k); // 同一句正在翻：共用同一個請求
+  const job = run(text, from, to, o).then((out) => { remember(k, out); return out; })
+    .finally(() => inflight.delete(k));
+  inflight.set(k, job);
+  return job;
+}
+
+async function run(text, from, to, o) {
+  let out;
+  if (o.engine === "claude") {
+    out = await viaClaude(text, from, o.claudeKey);
+  } else {
+    const dev = o.engine === "free" ? null : await prepareDevice(from, to);
+    if (dev) {
+      try { out = await dev.translate(text); } catch { out = null; }
+    }
+    if (!out) out = await viaFree(text, from, to);
+  }
+  return out;
 }

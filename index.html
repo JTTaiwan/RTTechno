@@ -3,9 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>即時口譯</title>
-<meta name="description" content="瀏覽器即時語音翻譯口譯：同步字幕模式與面對面對話模式">
+<title>日本旅遊口譯</title>
+<meta name="description" content="日文 ↔ 中文 即時口譯：跟店員面對面對話、聽日文字幕、常用句">
 <meta name="theme-color" content="#0f172a">
+<link rel="preconnect" href="https://translate.googleapis.com" crossorigin>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon.svg">
@@ -13,102 +14,93 @@
 </head>
 <body>
 <header class="topbar">
-  <h1>即時口譯</h1>
+  <h1>日本旅遊口譯</h1>
   <nav class="tabs" role="tablist">
-    <button role="tab" data-mode="live" class="tab active">同步字幕</button>
-    <button role="tab" data-mode="talk" class="tab">面對面對話</button>
+    <button role="tab" data-mode="talk" class="tab active">對話</button>
+    <button role="tab" data-mode="live" class="tab">聽日文</button>
+    <button role="tab" data-mode="phrase" class="tab">常用句</button>
   </nav>
   <button id="btnSettings" class="icon-btn" aria-label="設定">⚙︎</button>
 </header>
 
 <div id="unsupported" class="banner" hidden>
-  這個瀏覽器不支援語音辨識。請改用 <b>Chrome</b>、<b>Edge</b> 或 iPhone/iPad 的 <b>Safari</b>。
+  這個瀏覽器不支援語音辨識。請改用 <b>Chrome</b>（Android）或 iPhone 的 <b>Safari</b>。仍可使用「常用句」與打字翻譯。
 </div>
 <div id="status" class="banner info" hidden></div>
 
-<!-- ===== 同步字幕模式（會議、演講、導覽） ===== -->
-<main id="mode-live" class="mode">
-  <div class="lang-row">
-    <label>說話語言 <select id="liveSrc" class="lang-select"></select></label>
-    <button id="liveSwap" class="icon-btn" aria-label="對調語言">⇄</button>
-    <label>翻成 <select id="liveTgt" class="lang-select"></select></label>
+<!-- ===== 對話：手機放中間，上半部倒轉給店員看 ===== -->
+<main id="mode-talk" class="mode">
+  <section class="side side-b">
+    <div class="side-head">
+      <span class="who">店員 / スタッフ</span>
+      <button class="mic small" data-side="ja">🎙 日本語で話す</button>
+    </div>
+    <div class="side-log" id="log-ja"><p class="hint">ボタンを押して日本語で話してください。<br>中国語に通訳します。</p></div>
+  </section>
+  <div class="divider">
+    <label class="toggle"><input type="checkbox" id="speakJa" checked> 唸日文給店員</label>
+    <label class="toggle"><input type="checkbox" id="speakZh"> 唸中文給我</label>
+    <label class="toggle"><input type="checkbox" id="flip" checked> 上半部倒轉</label>
+    <button id="talkClear" class="btn">清除</button>
   </div>
+  <section class="side side-a">
+    <div class="side-log" id="log-zh"><p class="hint">按「我說中文」講完會自動翻成日文；店員按上面的按鈕講日文，翻譯會出現在這裡。</p></div>
+    <form id="typeForm" class="type-row">
+      <input id="typeInput" placeholder="吵雜時用打字：輸入中文按 Enter" enterkeyhint="send" autocomplete="off">
+    </form>
+    <div class="side-head">
+      <span class="who">我</span>
+      <button class="mic big" data-side="zh">🎙 我說中文</button>
+    </div>
+  </section>
+</main>
+
+<!-- ===== 聽日文：廣播、導覽、店員一直講 ===== -->
+<main id="mode-live" class="mode" hidden>
   <section id="liveLog" class="log" aria-live="polite">
-    <p class="empty">按下方「開始口譯」，對著麥克風說話，翻譯會即時出現在這裡。</p>
+    <p class="empty">按「開始聽」，把手機對著說日文的人，中文字幕會即時出現。</p>
   </section>
   <div class="controls">
-    <button id="liveMic" class="mic">🎙 開始口譯</button>
-    <label class="toggle"><input type="checkbox" id="liveSpeak"> 朗讀翻譯</label>
-    <label class="toggle"><input type="checkbox" id="liveShowSrc" checked> 顯示原文</label>
-    <button id="liveExport" class="btn">匯出文字</button>
+    <button id="liveMic" class="mic">🎙 開始聽</button>
+    <label class="toggle"><input type="checkbox" id="liveSpeak"> 唸中文</label>
+    <label class="toggle"><input type="checkbox" id="liveShowSrc" checked> 顯示日文</label>
+    <button id="liveExport" class="btn">匯出</button>
     <button id="liveClear" class="btn">清除</button>
   </div>
 </main>
 
-<!-- ===== 面對面對話模式（手機平放桌上，兩人各坐一邊） ===== -->
-<main id="mode-talk" class="mode" hidden>
-  <section class="side side-b" id="sideB">
-    <div class="side-head">
-      <select id="talkB" class="lang-select"></select>
-      <button class="mic small" data-side="B">🎙 按我說話</button>
-    </div>
-    <div class="side-log" id="logB"></div>
-  </section>
-  <div class="divider">
-    <label class="toggle"><input type="checkbox" id="talkSpeak" checked> 朗讀</label>
-    <label class="toggle"><input type="checkbox" id="talkFlip" checked> 上半部倒轉</label>
-    <button id="talkClear" class="btn">清除</button>
-  </div>
-  <section class="side side-a" id="sideA">
-    <div class="side-head">
-      <select id="talkA" class="lang-select"></select>
-      <button class="mic small" data-side="A">🎙 按我說話</button>
-    </div>
-    <div class="side-log" id="logA"></div>
-  </section>
+<!-- ===== 常用句：離線、零延遲 ===== -->
+<main id="mode-phrase" class="mode" hidden>
+  <div id="phraseList" class="phrases"></div>
 </main>
 
-<!-- ===== 設定 ===== -->
+<dialog id="showCard">
+  <form method="dialog" class="card">
+    <p id="cardJa" class="card-ja" lang="ja"></p>
+    <p id="cardZh" class="card-zh"></p>
+    <div class="row-end">
+      <button type="button" id="cardSpeak" class="btn">🔊 再唸一次</button>
+      <button class="btn primary">關閉</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="settings">
   <form method="dialog" class="settings">
     <h2>設定</h2>
-    <label>翻譯引擎
+    <label>翻譯方式
       <select id="engine">
-        <option value="free">免費（Google 網頁翻譯，免金鑰）</option>
-        <option value="claude">Claude（品質最好，需 API 金鑰）</option>
-        <option value="gemini">Gemini（需 API 金鑰，有免費額度）</option>
+        <option value="auto">最快（自動：手機內建離線翻譯 → Google 翻譯）</option>
+        <option value="free">Google 翻譯（免金鑰）</option>
+        <option value="claude">Claude Haiku 5.5（較懂口語與敬語，稍慢，需金鑰）</option>
       </select>
     </label>
-    <fieldset data-engine="claude">
-      <legend>Claude</legend>
-      <label>API 金鑰 <input id="claudeKey" type="password" autocomplete="off" placeholder="sk-ant-…"></label>
-      <label>模型
-        <select id="claudeModel">
-          <option value="claude-opus-5-5">Claude Opus 5.5（預設，品質最高）</option>
-          <option value="claude-sonnet-5-5">Claude Sonnet 5.5（較快）</option>
-          <option value="claude-haiku-5-5">Claude Haiku 5.5（最快最便宜）</option>
-        </select>
-      </label>
-      <label>口譯情境 / 專有名詞（可留空）
-        <textarea id="glossary" rows="3" placeholder="例：社區管委會會議；「管委會」譯為 management committee"></textarea>
-      </label>
-    </fieldset>
-    <fieldset data-engine="gemini">
-      <legend>Gemini</legend>
-      <label>API 金鑰 <input id="geminiKey" type="password" autocomplete="off" placeholder="AIza…"></label>
-      <label>模型名稱 <input id="geminiModel" placeholder="gemini-2.5-flash"></label>
-    </fieldset>
-    <label>邊說邊翻（還沒說完就先顯示暫譯）
-      <select id="interim">
-        <option value="on">開（較即時）</option>
-        <option value="off">關（省用量）</option>
-      </select>
-    </label>
-    <label>字體大小 <input id="fontSize" type="range" min="14" max="40" step="1"></label>
-    <label>朗讀速度 <input id="rate" type="range" min="0.6" max="1.6" step="0.1"></label>
-    <p class="note">金鑰只存在這台裝置的瀏覽器裡，直接送到該翻譯服務，不經過其他伺服器。共用電腦請勿儲存金鑰。</p>
+    <label data-engine="claude">Claude API 金鑰 <input id="claudeKey" type="password" autocomplete="off" placeholder="sk-ant-…"></label>
+    <label>字體大小 <input id="fontSize" type="range" min="16" max="44" step="1"></label>
+    <label>朗讀速度 <input id="rate" type="range" min="0.7" max="1.5" step="0.1"></label>
+    <p class="note">金鑰只存在這支手機的瀏覽器。辨識與翻譯需要網路（建議開 eSIM 或 Wi-Fi 分享器）。</p>
     <div class="row-end">
-      <button id="testEngine" type="button" class="btn">測試翻譯</button>
+      <button id="testEngine" type="button" class="btn">測試速度</button>
       <button class="btn primary" value="close">完成</button>
     </div>
     <p id="testResult" class="note"></p>

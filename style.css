@@ -69,3 +69,18 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 .note{color:var(--muted);font-size:13px;margin:0}
 .row-end{display:flex;justify-content:flex-end;gap:8px}
 @media (max-width:520px){.topbar h1{display:none}.tab{padding:6px 10px}}
+/* ===== 日本旅遊版 ===== */
+.who{font-size:14px;color:var(--muted)}
+.mic.big{padding:16px 30px;font-size:20px}
+.hint{color:var(--muted);font-size:15px;text-align:center;margin-top:8px}
+.type-row{display:flex;padding:6px 0}
+.type-row input{flex:1;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel);font-size:16px}
+.side-log .msg .ms{display:block;font-size:11px;color:var(--muted);font-weight:400;margin-top:2px}
+.phrases{flex:1;overflow-y:auto;padding:8px 16px 24px}
+.phrases h3{margin:16px 0 8px;font-size:15px;color:var(--muted)}
+.phrases .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.phrases button{text-align:left;border:1px solid var(--line);background:var(--panel);border-radius:10px;padding:10px;cursor:pointer;font-size:15px;line-height:1.3}
+.phrases button small{display:block;color:var(--muted);font-size:13px;margin-top:2px}
+.card{display:flex;flex-direction:column;gap:12px;padding:22px}
+.card-ja{font-size:clamp(28px,8vw,48px);font-weight:700;margin:0;line-height:1.3}
+.card-zh{color:var(--muted);margin:0}
