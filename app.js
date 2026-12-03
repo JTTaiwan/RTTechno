@@ -1,4 +1,4 @@
-import { LANG, translate, prepareDevice, warmClaude } from "./translate.js";
+import { LANG, translate, prepareDevice, warmClaude, phraseHit } from "./translate.js";
 import { PHRASES } from "./phrases.js";
 
 const $ = (s) => document.querySelector(s);
@@ -7,7 +7,7 @@ const other = (l) => (l === "ja" ? "zh" : "ja");
 
 // ---------- 設定 ----------
 const DEFAULTS = {
-  mode: "talk", engine: "auto", claudeKey: "", fontSize: 24, rate: 1.1,
+  mode: "talk", engine: "auto", claudeKey: "", fontSize: 24, rate: 1.1, endMs: "700",
   speakJa: true, speakZh: false, flip: true, liveSpeak: false, liveShowSrc: true,
 };
 const S = { ...DEFAULTS };
@@ -39,6 +39,7 @@ class Listener {
     const rec = new SR();
     rec.lang = this.lang; rec.continuous = !this.single; rec.interimResults = true; rec.maxAlternatives = 1;
     rec.onresult = (e) => {
+      if (this.rec !== rec) return;
       let interim = "";
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const r = e.results[i];
@@ -169,7 +170,8 @@ function talkRender(from) {
     },
     done(p, out, ms) {
       p.theirs.textContent = out; p.theirs.classList.remove("interim");
-      const s = document.createElement("span"); s.className = "ms"; s.textContent = ms < 5 ? "⚡ 即時" : `${ms} ms`;
+      const s = document.createElement("span"); s.className = "ms";
+      s.textContent = phraseHit(p.mine.textContent, from) ? "📗 常用句" : ms < 5 ? "⚡ 即時" : `${ms} ms`;
       p.theirs.append(s); stickBottom(p.theirs.parentElement);
     },
     fail(p, msg) { p.theirs.textContent = "翻譯失敗：" + msg; p.theirs.classList.remove("interim"); },
@@ -178,7 +180,7 @@ function talkRender(from) {
 }
 const talkT = { ja: makeTranslator("ja", talkRender("ja")), zh: makeTranslator("zh", talkRender("zh")) };
 const MIC_LABEL = { ja: "🎙 日本語で話す", zh: "🎙 我說中文" };
-let talkSide = null;
+let talkSide = null, earlyTimer = null;
 $$(".mic[data-side]").forEach((btn) => {
   btn.onclick = () => {
     if (!listener) return;
@@ -189,9 +191,15 @@ $$(".mic[data-side]").forEach((btn) => {
     talkSide = side;
     btn.classList.add("on"); btn.textContent = side === "ja" ? "👂 聞いています…" : "👂 聽你說…";
     listener.start(LANG[side].sr, true, {
-      onInterim: (t) => talkT[side].interim(t),
+      onInterim: (t) => {
+        talkT[side].interim(t);
+        clearTimeout(earlyTimer);
+        const ms = Number(S.endMs);
+        if (ms > 0) earlyTimer = setTimeout(() => { if (talkSide === side) listener.stop(); }, ms);
+      },
       onFinal: (t) => talkT[side].final(t),
       onStop: () => {
+        clearTimeout(earlyTimer);
         btn.classList.remove("on"); btn.textContent = MIC_LABEL[side]; talkSide = null;
         const p = pending[side];
         if (p) { // 沒有收到定稿就結束：用最後的暫譯當定稿
@@ -297,7 +305,7 @@ $$(".tab").forEach((t) => (t.onclick = () => setMode(t.dataset.mode)));
 
 function applyLook() { document.documentElement.style.setProperty("--fs", S.fontSize + "px"); }
 function showEngineFields() { $$("[data-engine]").forEach((f) => (f.hidden = f.dataset.engine !== S.engine)); }
-["engine", "claudeKey", "fontSize", "rate"].forEach((id) => {
+["engine", "claudeKey", "fontSize", "rate", "endMs"].forEach((id) => {
   const el = $("#" + id); el.value = S[id];
   el.addEventListener("input", () => { S[id] = el.value; save(); applyLook(); showEngineFields(); warm(); });
 });

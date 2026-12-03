@@ -97,6 +97,15 @@
     </label>
     <label data-engine="claude">Claude API 金鑰 <input id="claudeKey" type="password" autocomplete="off" placeholder="sk-ant-…"></label>
     <label>字體大小 <input id="fontSize" type="range" min="16" max="44" step="1"></label>
+    <label>停頓多久算講完（越短越快，太短會把一句話切斷）
+      <select id="endMs">
+        <option value="500">0.5 秒（最快）</option>
+        <option value="700">0.7 秒（建議）</option>
+        <option value="1000">1 秒</option>
+        <option value="1500">1.5 秒（講話慢、常停頓）</option>
+        <option value="0">關閉（讓手機自己判斷，最慢）</option>
+      </select>
+    </label>
     <label>朗讀速度 <input id="rate" type="range" min="0.7" max="1.5" step="0.1"></label>
     <p class="note">金鑰只存在這支手機的瀏覽器。辨識與翻譯需要網路（建議開 eSIM 或 Wi-Fi 分享器）。</p>
     <div class="row-end">

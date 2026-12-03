@@ -3,6 +3,8 @@
 // 2. free：Google 網頁翻譯（免金鑰，通常 0.1～0.4 秒）
 // 3. claude：Claude Haiku 5.5（最快的 Claude 模型，較懂口語與敬語，需金鑰）
 
+import { PHRASES } from "./phrases.js";
+
 export const LANG = {
   ja: { sr: "ja-JP", tr: "ja", dev: "ja", name: "Japanese" },
   zh: { sr: "zh-TW", tr: "zh-TW", dev: "zh-Hant", name: "Traditional Chinese (Taiwan usage)" },
@@ -14,6 +16,21 @@ const inflight = new Map();
 const ckey = (from, text) => from + "|" + text;
 function remember(k, v) { cache.set(k, v); if (cache.size > 300) cache.delete(cache.keys().next().value); }
 export const cached = (from, text) => cache.get(ckey(from, text.trim()));
+
+// ---- 0. 常用句：說的話跟常用句一樣，直接用寫好的日文（零延遲） ----
+const norm = (t) => t.replace(/（[^）]*）|\([^)]*\)|…|[\s、，。,.!?！？「」]/g, "").toLowerCase();
+const PH = { zh: new Map(), ja: new Map() };
+for (const list of Object.values(PHRASES)) for (const [zh, ja] of list) {
+  if (zh.includes("…") || ja.includes("…")) continue; // 要填名字的句子不自動套用
+  PH.zh.set(norm(zh), ja); PH.ja.set(norm(ja), zh.replace(/（[^）]*）/g, ""));
+}
+// 同義說法
+[["多少錢", "いくらですか？"], ["買單", "お会計をお願いします"], ["結帳", "お会計をお願いします"],
+ ["我要結帳", "お会計をお願いします"], ["廁所在哪", "トイレはどこですか？"], ["洗手間在哪裡", "トイレはどこですか？"],
+ ["這個", "これ"], ["這個謝謝", "これをください"], ["可以刷卡嗎", "カードは使えますか？"], ["能刷卡嗎", "カードは使えますか？"],
+ ["可以退稅嗎", "免税できますか？"], ["不用了", "結構です"], ["好的", "はい"], ["一位", "一人です"], ["兩個人", "二人です"],
+ ["三位", "三人です"], ["四位", "四人です"]].forEach(([zh, ja]) => PH.zh.set(norm(zh), ja));
+export const phraseHit = (text, from) => PH[from].get(norm(text));
 
 // ---- 1. Chrome 內建離線翻譯 ----
 const devices = {};
@@ -81,6 +98,8 @@ export async function translate(text, from, o = {}) {
   const to = from === "ja" ? "zh" : "ja";
   const k = ckey(from, text);
   if (cache.has(k)) return cache.get(k);
+  const hit = phraseHit(text, from);
+  if (hit) return hit;
   if (inflight.has(k)) return inflight.get(k); // 同一句正在翻：共用同一個請求
   const job = run(text, from, to, o).then((out) => { remember(k, out); return out; })
     .finally(() => inflight.delete(k));
