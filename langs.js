@@ -1,0 +1,25 @@
+// code：語音辨識/朗讀用（BCP-47）；tr：免費翻譯用代碼；name：給 AI 的語言名稱
+export const LANGS = [
+  { code: "zh-TW", tr: "zh-TW", label: "中文（台灣）", name: "Traditional Chinese (Taiwan)" },
+  { code: "cmn-Hans-CN", tr: "zh-CN", label: "中文（簡體）", name: "Simplified Chinese" },
+  { code: "nan-TW", tr: "zh-TW", label: "台語（辨識支援有限）", name: "Taiwanese Hokkien" },
+  { code: "yue-Hant-HK", tr: "zh-TW", label: "粵語", name: "Cantonese" },
+  { code: "en-US", tr: "en", label: "English（美式）", name: "English" },
+  { code: "en-GB", tr: "en", label: "English（英式）", name: "English" },
+  { code: "ja-JP", tr: "ja", label: "日本語", name: "Japanese" },
+  { code: "ko-KR", tr: "ko", label: "한국어", name: "Korean" },
+  { code: "vi-VN", tr: "vi", label: "Tiếng Việt 越南語", name: "Vietnamese" },
+  { code: "th-TH", tr: "th", label: "ไทย 泰語", name: "Thai" },
+  { code: "id-ID", tr: "id", label: "Bahasa Indonesia 印尼語", name: "Indonesian" },
+  { code: "fil-PH", tr: "tl", label: "Filipino 菲律賓語", name: "Filipino" },
+  { code: "ms-MY", tr: "ms", label: "Bahasa Melayu 馬來語", name: "Malay" },
+  { code: "es-ES", tr: "es", label: "Español 西班牙語", name: "Spanish" },
+  { code: "fr-FR", tr: "fr", label: "Français 法語", name: "French" },
+  { code: "de-DE", tr: "de", label: "Deutsch 德語", name: "German" },
+  { code: "it-IT", tr: "it", label: "Italiano 義大利語", name: "Italian" },
+  { code: "pt-BR", tr: "pt", label: "Português 葡萄牙語", name: "Portuguese" },
+  { code: "ru-RU", tr: "ru", label: "Русский 俄語", name: "Russian" },
+  { code: "ar-SA", tr: "ar", label: "العربية 阿拉伯語", name: "Arabic" },
+  { code: "hi-IN", tr: "hi", label: "हिन्दी 印地語", name: "Hindi" },
+];
+export const byCode = (c) => LANGS.find((l) => l.code === c) || LANGS[0];
