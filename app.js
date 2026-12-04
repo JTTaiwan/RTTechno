@@ -1,4 +1,4 @@
-import { LANG, translate, prepareDevice, warmClaude, warmGemini, phraseHit, googleBlocked } from "./translate.js";
+import { LANG, translate, prepareDevice, warmClaude, warmGemini, phraseHit, googleBlocked, translatedBy } from "./translate.js";
 import { PHRASES } from "./phrases.js";
 
 const $ = (s) => document.querySelector(s);
@@ -228,7 +228,8 @@ function talkRender(from) {
     done(p, out, ms) {
       p.theirs.textContent = out; p.theirs.classList.remove("interim");
       const s = document.createElement("span"); s.className = "ms";
-      s.textContent = phraseHit(p.mine.textContent, from) ? "📗 常用句" : ms < 5 ? "⚡ 即時" : `${ms} ms`;
+      const by = translatedBy(from, p.mine.textContent);
+      s.textContent = phraseHit(p.mine.textContent, from) ? "📗 常用句" : `${by ? by + " · " : ""}${ms < 5 ? "⚡ 即時" : ms + " ms"}`;
       p.theirs.append(s); stickBottom(p.theirs.parentElement);
     },
     fail(p, msg) { p.theirs.textContent = "翻譯失敗：" + msg; p.theirs.classList.remove("interim"); },
@@ -395,13 +396,14 @@ $("#testEngine").onclick = async () => {
   const time = async (text, from) => {
     const t0 = performance.now();
     const out = await translate(text, from, tOpts({ fresh: true }));
-    return [Math.round(performance.now() - t0), out];
+    return [Math.round(performance.now() - t0), out, translatedBy(from, text)];
   };
   try {
     const [c1] = await time("我想找附近好吃的拉麵店", "zh");               // 第一次：含建立連線
-    const [w1, o1] = await time("這件外套有黑色的嗎", "zh");            // 之後：實際使用的速度
-    const [w2, o2] = await time("こちらは税込み千五百円です。", "ja");
-    r.textContent = `第一次 ${c1} ms（含連線）｜之後：中→日 ${w1} ms「${o1}」、日→中 ${w2} ms「${o2}」`;
+    const [w1, o1, v1] = await time("這件外套有黑色的嗎", "zh");            // 之後：實際使用的速度
+    const [w2, o2, v2] = await time("こちらは税込み千五百円です。", "ja");
+    const keyNote = S.engine === "gemini" && !S.geminiKey ? "⚠️ 選了 Gemini 但沒有填金鑰，目前用的是 Google。" : "";
+    r.textContent = `${keyNote}第一次 ${c1} ms（含連線）｜之後：中→日 ${w1} ms〔${v1}〕「${o1}」、日→中 ${w2} ms〔${v2}〕「${o2}」`;
   } catch (e) { r.textContent = "失敗：" + (e.message || e); }
   r.scrollIntoView({ block: "nearest" });
 };

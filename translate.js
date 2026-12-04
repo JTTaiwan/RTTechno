@@ -13,6 +13,9 @@ export const LANG = {
 // ---- 快取：同一句話不重翻（暫譯和定稿常常一模一樣） ----
 const cache = new Map();
 const inflight = new Map();
+// 每句是哪個服務翻的（顯示在畫面上，方便確認）
+const viaOf = new Map();
+export const translatedBy = (from, text) => viaOf.get(ckey(from, text.trim())) || "";
 const ckey = (from, text) => from + "|" + text;
 function remember(k, v) { cache.set(k, v); if (cache.size > 300) cache.delete(cache.keys().next().value); }
 export const cached = (from, text) => cache.get(ckey(from, text.trim()));
@@ -172,23 +175,24 @@ export async function translate(text, from, o = {}) {
 // 依序嘗試，前一個失敗就換下一個
 async function run(text, from, to, o) {
   const steps = [];
-  const gem = () => viaGemini(text, from, o.geminiKey, o.geminiModel);
-  const cla = () => viaClaude(text, from, o.claudeKey);
+  const tag = (name, fn) => Object.assign(fn, { via: name });
+  const gem = tag("Gemini", () => viaGemini(text, from, o.geminiKey, o.geminiModel));
+  const cla = tag("Claude", () => viaClaude(text, from, o.claudeKey));
   if (o.engine === "gemini" && o.geminiKey) steps.push(gem);
   if (o.engine === "claude" && o.claudeKey) steps.push(cla);
-  if (o.engine === "auto") steps.push(async () => {
+  if (o.engine === "auto") steps.push(tag("離線", async () => {
     const dev = await prepareDevice(from, to);
     if (!dev) throw new Error("no device translator");
     return withTimeout(dev.translate(text), 1500);
-  });
-  if (!googleBlocked()) steps.push(() => viaFree(text, from, to));
+  }));
+  if (!googleBlocked()) steps.push(tag("Google", () => viaFree(text, from, to)));
   // 備援：有金鑰的先用，最後用公開翻譯
   if (o.geminiKey && o.engine !== "gemini") steps.push(gem);
   if (o.claudeKey && o.engine !== "claude") steps.push(cla);
-  if (!o.interim) steps.push(() => viaMyMemory(text, from, to));
+  if (!o.interim) steps.push(tag("MyMemory", () => viaMyMemory(text, from, to)));
   let lastErr;
   for (const step of steps) {
-    try { const out = await step(); if (out) return out; } catch (e) { lastErr = e; }
+    try { const out = await step(); if (out) { viaOf.set(ckey(from, text), step.via); return out; } } catch (e) { lastErr = e; }
   }
   throw lastErr || new Error("目前沒有可用的翻譯服務");
 }

@@ -1,5 +1,5 @@
 // 只快取本站的程式外殼，讓 App 可以安裝、開啟更快；翻譯與語音辨識仍需網路。
-const CACHE = "rt-jp-v8";
+const CACHE = "rt-jp-v9";
 const SHELL = ["./", "index.html", "style.css", "app.js", "translate.js", "phrases.js", "icon.svg", "manifest.webmanifest"];
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener("activate", (e) => {
