@@ -14,6 +14,16 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<div id="lock" class="lock" hidden>
+  <div class="lock-box">
+    <div class="lock-icon">🔒</div>
+    <h2>日本旅遊口譯</h2>
+    <p>只限本人使用</p>
+    <button id="unlockBtn" class="mic">用 Face ID 解鎖</button>
+    <p id="lockErr" class="lock-err"></p>
+  </div>
+</div>
+
 <header class="topbar">
   <h1>日本旅遊口譯</h1>
   <nav class="tabs" role="tablist">
@@ -103,6 +113,10 @@
       <label>Gemini 模型（通常不用改）<input id="geminiModel" autocomplete="off" placeholder="gemini-flash-lite-latest"></label>
       <label>Claude API 金鑰 <input id="claudeKey" type="password" autocomplete="off" placeholder="sk-ant-…"></label>
     </fieldset>
+    <fieldset>
+      <legend>🔒 Face ID 鎖</legend>
+      <div id="lockSetting"></div>
+    </fieldset>
     <label>字體大小 <input id="fontSize" type="range" min="16" max="44" step="1"></label>
     <label>停頓多久算講完（越短越快，太短會把一句話切斷）
       <select id="endMs">
@@ -120,7 +134,7 @@
       <button class="btn primary" value="close">完成</button>
     </div>
     <p id="testResult" class="note"></p>
-    <p class="note">版本 v9（2026-12-04）</p>
+    <p class="note">版本 v10（2026-12-04）</p>
   </form>
 </dialog>
 

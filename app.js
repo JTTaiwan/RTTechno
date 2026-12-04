@@ -1,5 +1,6 @@
 import { LANG, translate, prepareDevice, warmClaude, warmGemini, phraseHit, googleBlocked, translatedBy } from "./translate.js";
 import { PHRASES } from "./phrases.js";
+import * as auth from "./auth.js";
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -12,7 +13,19 @@ const DEFAULTS = {
 };
 const S = { ...DEFAULTS };
 try { Object.assign(S, JSON.parse(localStorage.getItem("rt-jp") || "{}")); } catch {}
-const save = () => { try { localStorage.setItem("rt-jp", JSON.stringify(S)); } catch {} };
+const SECRET = ["geminiKey", "claudeKey"];
+let vault = null;          // 通過 Face ID 後才有的加密密鑰
+let saving = Promise.resolve();
+const save = () => {
+  try {
+    if (!vault) return localStorage.setItem("rt-jp", JSON.stringify(S));
+    const plain = { ...S }; SECRET.forEach((k) => delete plain[k]);
+    localStorage.setItem("rt-jp", JSON.stringify(plain));
+    const secrets = Object.fromEntries(SECRET.map((k) => [k, S[k]]));
+    saving = saving.then(() => auth.seal(vault, secrets))
+      .then((box) => localStorage.setItem("rt-jp-sec", JSON.stringify(box))).catch(() => {});
+  } catch {}
+};
 const tOpts = (extra) => ({ engine: S.engine, claudeKey: S.claudeKey, geminiKey: S.geminiKey, geminiModel: S.geminiModel, ...extra });
 
 let statusTimer;
@@ -421,6 +434,81 @@ document.addEventListener("visibilitychange", () => {
     fetch("https://generativelanguage.googleapis.com/", { mode: "no-cors" }).catch(() => {});
   }
 });
+
+// ---------- Face ID 鎖 ----------
+let hiddenAt = 0;
+const RELOCK_MS = 30 * 60 * 1000; // 離開 30 分鐘以上再回來要重新解鎖
+function lockApp() {
+  if (!auth.ownerSet()) return;
+  listener?.stop(); window.speechSynthesis?.cancel();
+  if (vault) SECRET.forEach((k) => (S[k] = "")); // 加密模式：鎖上時把金鑰從記憶體清掉
+  vault = null;
+  $("#lockErr").textContent = "";
+  $("#lock").hidden = false;
+}
+async function doUnlock() {
+  const err = $("#lockErr");
+  err.textContent = "";
+  try {
+    vault = await auth.unlock();
+    if (vault) {
+      const box = localStorage.getItem("rt-jp-sec");
+      if (box) Object.assign(S, await auth.open(vault, JSON.parse(box)));
+      save(); // 舊的明文金鑰改成加密存放
+    }
+    SECRET.forEach((k) => ($("#" + k).value = S[k] || ""));
+    $("#lock").hidden = true;
+    renderLockSetting();
+    warm();
+  } catch (e) {
+    vault = null;
+    err.textContent = e?.name === "NotAllowedError" ? "已取消，或這支手機沒有本人的 Face ID 鑰匙。" : "無法解鎖：" + (e.message || e);
+  }
+}
+$("#unlockBtn").onclick = doUnlock;
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") hiddenAt = Date.now();
+  else if (hiddenAt && Date.now() - hiddenAt > RELOCK_MS && $("#lock").hidden) lockApp();
+});
+function renderLockSetting() {
+  const box = $("#lockSetting");
+  if (!auth.supported()) { box.innerHTML = '<p class="note">這個瀏覽器不支援 Face ID 鎖。</p>'; return; }
+  if (auth.ownerSet()) {
+    box.innerHTML = `<p class="note">已啟用：只有你的 Face ID 能打開。${vault ? "API 金鑰已用 Face ID 加密保存。" : "（這台裝置不支援金鑰加密，金鑰照一般方式保存）"}</p>
+      <div class="row-end"><button type="button" id="lockNow" class="btn">立即上鎖</button></div>`;
+    $("#lockNow").onclick = () => { $("#settings").close(); lockApp(); };
+    return;
+  }
+  box.innerHTML = `<p class="note">還沒啟用。按下面按鈕用 Face ID 建立鑰匙，再把產生的代碼傳給 Claude 寫進網站，之後只有你能打開。</p>
+    <div class="row-end"><button type="button" id="makeKey" class="btn primary">建立 Face ID 鑰匙</button></div>
+    <div id="ownerCode" hidden><textarea readonly rows="4"></textarea>
+    <div class="row-end"><button type="button" id="copyCode" class="btn">複製代碼</button></div></div>`;
+  $("#makeKey").onclick = async () => {
+    try {
+      const o = await auth.register();
+      const code = JSON.stringify(o);
+      $("#ownerCode").hidden = false;
+      $("#ownerCode textarea").value = code;
+      try { localStorage.setItem("rt-owner-code", code); } catch {}
+      $("#makeKey").textContent = "已建立 ✓（要重建再按一次）";
+    } catch (e) {
+      status(e?.name === "NotAllowedError" ? "已取消。" : "建立失敗：" + (e.message || e), 6000);
+    }
+  };
+  $("#copyCode").onclick = async () => {
+    try { await navigator.clipboard.writeText($("#ownerCode textarea").value); status("已複製，貼給 Claude 就好。"); }
+    catch { $("#ownerCode textarea").select(); status("請長按代碼手動複製。"); }
+  };
+  try {
+    const saved = localStorage.getItem("rt-owner-code");
+    if (saved) { $("#ownerCode").hidden = false; $("#ownerCode textarea").value = saved; }
+  } catch {}
+}
+renderLockSetting();
+if (auth.ownerSet()) {
+  if (!auth.supported()) { $("#lockErr").textContent = "這個瀏覽器不支援 Face ID，請用 iPhone 的 Safari 開啟。"; $("#unlockBtn").disabled = true; }
+  $("#lock").hidden = false;
+}
 
 if (!SR) { $("#unsupported").hidden = false; $$(".mic").forEach((b) => (b.disabled = true)); }
 applyLook(); showEngineFields(); setMode(S.mode);

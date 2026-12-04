@@ -92,3 +92,11 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 .live-state[data-st=stuck]{color:var(--text);font-weight:600}
 .live-state[data-st=stuck] .dot{color:#d97706}
 .mic.stuck{background:#d97706;animation:none}
+/* Face ID 鎖 */
+.lock{position:fixed;inset:0;z-index:1000;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:24px}
+.lock-box{text-align:center;display:flex;flex-direction:column;align-items:center;gap:10px}
+.lock-icon{font-size:56px}
+.lock-box h2{margin:0}
+.lock-box p{margin:0;color:var(--muted)}
+.lock-err{color:var(--live)!important;min-height:1.5em}
+#ownerCode textarea{width:100%;font-family:ui-monospace,monospace;font-size:12px}
