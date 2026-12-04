@@ -190,6 +190,7 @@ async function run(text, from, to, o) {
   if (o.geminiKey && o.engine !== "gemini") steps.push(gem);
   if (o.claudeKey && o.engine !== "claude") steps.push(cla);
   if (!o.interim) steps.push(tag("MyMemory", () => viaMyMemory(text, from, to)));
+  if (o.only) steps.splice(0, steps.length, ...steps.filter((s) => s.via === o.only));
   let lastErr;
   for (const step of steps) {
     try { const out = await step(); if (out) { viaOf.set(ckey(from, text), step.via); return out; } } catch (e) { lastErr = e; }

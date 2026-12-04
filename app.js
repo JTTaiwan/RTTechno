@@ -429,11 +429,63 @@ function warm() {
   if (S.engine === "auto") fetch("https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl=ja&tl=zh-TW&q=%E3%81%AF%E3%81%84").catch(() => {});
 }
 document.addEventListener("pointerdown", warm, { once: true });
+// iPhone 的 Safari 會關掉閒置約一分鐘的連線，下一句就得重新連線（4G 上多 0.3～1 秒）。
+// 網頁開著時每 25 秒「敲一下」翻譯主機，讓連線保持熱著；只連主機首頁，不耗翻譯額度。
+const HOSTS = { Google: "https://translate.googleapis.com/", Gemini: "https://generativelanguage.googleapis.com/" };
+const activeHosts = () => {
+  const h = [];
+  if (S.engine === "auto") h.push(HOSTS.Google);
+  if (S.geminiKey && S.geminiKey.length > 30) h.push(HOSTS.Gemini);
+  return h;
+};
+const knock = (url) => fetch(url, { mode: "no-cors", cache: "no-store" }).catch(() => {});
+setInterval(() => {
+  if (document.visibilityState === "visible" && $("#lock").hidden) activeHosts().forEach(knock);
+}, 25000);
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && S.geminiKey.length > 30) {
-    fetch("https://generativelanguage.googleapis.com/", { mode: "no-cors" }).catch(() => {});
-  }
+  if (document.visibilityState === "visible") activeHosts().forEach(knock);
 });
+
+// ---------- 網路診斷：分開量「網路來回」與「翻譯」，判斷是誰在慢 ----------
+const SAMPLES = ["我想找附近好吃的拉麵店", "這件外套有黑色的嗎", "請問最近的便利商店在哪裡", "明天早上幾點開門", "這班電車會停新宿嗎"];
+const stats = (xs) => { const s = [...xs].sort((a, b) => a - b); return { min: s[0], med: s[Math.floor(s.length / 2)], max: s[s.length - 1] }; };
+async function timeIt(fn) { const t0 = performance.now(); await fn(); return Math.round(performance.now() - t0); }
+$("#diagBtn").onclick = async () => {
+  const out = $("#diagResult"), btn = $("#diagBtn");
+  const engines = [];
+  if (S.engine === "auto" || !S.geminiKey) engines.push("Google");
+  if (S.geminiKey && S.geminiKey.length > 30) engines.push("Gemini");
+  btn.disabled = true;
+  const lines = [];
+  try {
+    for (const eng of engines) {
+      const pings = [], trs = [];
+      out.textContent = lines.concat(`測試 ${eng} 中…`).join("\n");
+      await knock(HOSTS[eng]); // 先連上，下面量的是「連好之後」的速度
+      for (let i = 0; i < SAMPLES.length; i++) {
+        pings.push(await timeIt(() => knock(HOSTS[eng])));
+        trs.push(await timeIt(() => translate(SAMPLES[i] + "。", "zh", tOpts({ fresh: true, only: eng }))));
+        out.textContent = lines.concat(`測試 ${eng} 中…（${i + 1}/${SAMPLES.length}）`).join("\n");
+      }
+      const p = stats(pings), t = stats(trs);
+      const serverMed = Math.max(0, t.med - p.med);
+      const netSpread = p.max - p.min, trSpread = t.max - t.min;
+      let verdict;
+      if (p.med > 400 || netSpread > 400) verdict = "👉 網路慢或不穩（訊號、4G 擁塞），不是程式問題。換個位置或用 Wi-Fi 會改善。";
+      else if (trSpread > 2 * Math.max(netSpread, 100)) verdict = `👉 網路穩定，忽快忽慢的是 ${eng} 伺服器本身的處理時間，不是程式問題。`;
+      else verdict = "👉 網路和翻譯都穩定。";
+      lines.push(`【${eng}】`,
+        `  網路來回：最快 ${p.min}／一般 ${p.med}／最慢 ${p.max} ms`,
+        `  整句翻譯：最快 ${t.min}／一般 ${t.med}／最慢 ${t.max} ms`,
+        `  其中伺服器處理約 ${serverMed} ms`,
+        `  ${verdict}`);
+    }
+    if (!engines.length) lines.push("沒有可以測的翻譯服務。");
+  } catch (e) { lines.push("診斷失敗：" + (e.message || e)); }
+  out.textContent = lines.join("\n");
+  btn.disabled = false;
+  out.scrollIntoView({ block: "nearest" });
+};
 
 // ---------- Face ID 鎖 ----------
 let hiddenAt = 0;
