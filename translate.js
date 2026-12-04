@@ -78,18 +78,42 @@ async function viaMyMemory(text, from, to) {
 }
 
 // ---- 2c. Gemini（Google 官方 API，免費額度，速度快、不會被封鎖） ----
-async function viaGemini(text, from, key, model) {
+// 翻譯一句話不需要「先思考」：關掉思考可省下大半時間。
+// 有些模型不接受這個設定（回 400）→ 記住後改用不帶設定的請求。
+let geminiNoThinkOK = true;
+function geminiBody(text, sys, maxTokens) {
+  const g = { temperature: 0, maxOutputTokens: maxTokens };
+  if (geminiNoThinkOK) g.thinkingConfig = { thinkingBudget: 0 };
+  return JSON.stringify({
+    systemInstruction: { parts: [{ text: sys }] },
+    contents: [{ role: "user", parts: [{ text }] }],
+    generationConfig: g,
+  });
+}
+function geminiFetch(key, model, body) {
   const m = model || "gemini-flash-lite-latest";
-  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`, {
+  return fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: SYSTEM[from] }] },
-      contents: [{ role: "user", parts: [{ text }] }],
-      generationConfig: { temperature: 0, maxOutputTokens: 512 },
-    }),
+    body,
   });
-  if (res.status === 400 || res.status === 403) throw new Error("Gemini 金鑰或模型名稱不正確");
+}
+// 預熱：先建立加密連線，第一句就不用多等連線時間（只送一個極短請求）
+const warmedGemini = new Set();
+export function warmGemini(key, model) {
+  if (!key || warmedGemini.has(key + model)) return;
+  warmedGemini.add(key + model);
+  geminiFetch(key, model, geminiBody("はい", "Reply OK.", 4)).then((r) => {
+    if (r.status === 400 && geminiNoThinkOK) { geminiNoThinkOK = false; }
+  }).catch(() => {});
+}
+async function viaGemini(text, from, key, model) {
+  let res = await geminiFetch(key, model, geminiBody(text, SYSTEM[from], 512));
+  if (res.status === 400 && geminiNoThinkOK) {
+    geminiNoThinkOK = false;
+    res = await geminiFetch(key, model, geminiBody(text, SYSTEM[from], 512));
+  }
+  if (res.status === 400 || res.status === 403 || res.status === 404) throw new Error("Gemini 金鑰或模型名稱不正確");
   if (res.status === 429) throw new Error("Gemini 免費額度用完，請稍後再試");
   if (!res.ok) throw new Error(`Gemini 錯誤 ${res.status}`);
   const j = await res.json();
@@ -135,10 +159,10 @@ export async function translate(text, from, o = {}) {
   if (!text) return "";
   const to = from === "ja" ? "zh" : "ja";
   const k = ckey(from, text);
-  if (cache.has(k)) return cache.get(k);
+  if (cache.has(k) && !o.fresh) return cache.get(k);
   const hit = phraseHit(text, from);
   if (hit) return hit;
-  if (inflight.has(k)) return inflight.get(k); // 同一句正在翻：共用同一個請求
+  if (inflight.has(k) && !o.fresh) return inflight.get(k); // 同一句正在翻：共用同一個請求
   const job = run(text, from, to, o).then((out) => { remember(k, out); return out; })
     .finally(() => inflight.delete(k));
   inflight.set(k, job);

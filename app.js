@@ -1,4 +1,4 @@
-import { LANG, translate, prepareDevice, warmClaude, phraseHit, googleBlocked } from "./translate.js";
+import { LANG, translate, prepareDevice, warmClaude, warmGemini, phraseHit, googleBlocked } from "./translate.js";
 import { PHRASES } from "./phrases.js";
 
 const $ = (s) => document.querySelector(s);
@@ -391,25 +391,34 @@ $("#btnSettings").onclick = () => { $("#testResult").textContent = ""; $("#setti
 $("#testEngine").onclick = async () => {
   const r = $("#testResult");
   r.textContent = "測試中…";
+  r.scrollIntoView({ block: "nearest" });
+  const time = async (text, from) => {
+    const t0 = performance.now();
+    const out = await translate(text, from, tOpts({ fresh: true }));
+    return [Math.round(performance.now() - t0), out];
+  };
   try {
-    const a = "請問這個多少錢？", b = "こちらは税込み千五百円です。";
-    let t0 = performance.now();
-    const o1 = await translate(a + " " + Date.now() % 7, "zh", tOpts());
-    const m1 = Math.round(performance.now() - t0);
-    t0 = performance.now();
-    const o2 = await translate(b, "ja", tOpts());
-    const m2 = Math.round(performance.now() - t0);
-    r.textContent = `中→日 ${m1} ms：${o1}　／　日→中 ${m2} ms：${o2}`;
+    const [c1] = await time("我想找附近好吃的拉麵店", "zh");               // 第一次：含建立連線
+    const [w1, o1] = await time("這件外套有黑色的嗎", "zh");            // 之後：實際使用的速度
+    const [w2, o2] = await time("こちらは税込み千五百円です。", "ja");
+    r.textContent = `第一次 ${c1} ms（含連線）｜之後：中→日 ${w1} ms「${o1}」、日→中 ${w2} ms「${o2}」`;
   } catch (e) { r.textContent = "失敗：" + (e.message || e); }
+  r.scrollIntoView({ block: "nearest" });
 };
 
 // ---------- 預熱：先建好連線與離線翻譯，第一句就快 ----------
 function warm() {
+  if (S.geminiKey.length > 30) warmGemini(S.geminiKey, S.geminiModel);
   if (S.claudeKey) warmClaude(S.claudeKey).catch(() => {});
   else if (S.engine === "auto") { prepareDevice("ja", "zh"); prepareDevice("zh", "ja"); }
-  if (S.engine !== "claude") fetch("https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl=ja&tl=zh-TW&q=%E3%81%AF%E3%81%84").catch(() => {});
+  if (S.engine === "auto") fetch("https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl=ja&tl=zh-TW&q=%E3%81%AF%E3%81%84").catch(() => {});
 }
 document.addEventListener("pointerdown", warm, { once: true });
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && S.geminiKey.length > 30) {
+    fetch("https://generativelanguage.googleapis.com/", { mode: "no-cors" }).catch(() => {});
+  }
+});
 
 if (!SR) { $("#unsupported").hidden = false; $$(".mic").forEach((b) => (b.disabled = true)); }
 applyLook(); showEngineFields(); setMode(S.mode);
