@@ -27,19 +27,36 @@ function status(msg, ms = 4000) {
 // single=true：講完停頓就自動結束（對話用，不用再按「說完了」）
 // single=false：持續收音、斷線自動續接（聽日文用）
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const IS_IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+// onState(state, 說明)：listening 聆聽中｜hearing 收到聲音｜restart 重新連線｜stuck 需要點一下｜quiet 太久沒聽到人聲
 class Listener {
   constructor() { this.active = false; this.paused = false; this.rec = null; }
   start(lang, single, handlers) {
     this.stop();
-    Object.assign(this, handlers, { lang, single, active: true, paused: false });
+    Object.assign(this, { onInterim: null, onFinal: null, onStop: null, onState: null }, handlers,
+      { lang, single, active: true, paused: false, stuck: false, fails: 0, everStarted: false, quietSince: Date.now() });
     this._spawn();
     wakeLock(true);
   }
+  _state(st, msg) { this.onState?.(st, msg); }
   _spawn() {
+    clearTimeout(this.startTimer); clearTimeout(this.idleTimer);
     const rec = new SR();
-    rec.lang = this.lang; rec.continuous = !this.single; rec.interimResults = true; rec.maxAlternatives = 1;
+    // iPhone 的連續模式常常無聲無息停掉：改成「一句一句」自動接續，比較穩定
+    rec.lang = this.lang; rec.continuous = !this.single && !IS_IOS; rec.interimResults = true; rec.maxAlternatives = 1;
+    let started = false, gotResult = false;
+    const t0 = Date.now();
+    rec.onstart = () => {
+      if (this.rec !== rec) return;
+      started = true; this.everStarted = true; clearTimeout(this.startTimer);
+      this._state("listening");
+    };
+    rec.onspeechstart = rec.onsoundstart = () => { if (this.rec === rec) this._state("hearing"); };
     rec.onresult = (e) => {
       if (this.rec !== rec) return;
+      gotResult = true; this.fails = 0; this.quietSince = Date.now();
+      this._state("hearing");
+      this._armIdle(rec);
       let interim = "";
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const r = e.results[i];
@@ -49,23 +66,54 @@ class Listener {
       if (interim) this.onInterim?.(interim.trim());
     };
     rec.onerror = (e) => {
+      if (this.rec !== rec) return;
       if (e.error === "not-allowed" || e.error === "service-not-allowed") {
-        status("沒有麥克風權限：請在網址列允許使用麥克風後再試。", 0); this.stop();
+        // 第一次就被拒：真的沒權限；收音途中才被拒：iPhone 不讓背景自動重開 → 請使用者點一下
+        if (this.everStarted) return this._stuck();
+        status("沒有麥克風權限：請到「設定 → Safari → 麥克風」允許，或在網址列允許後再試。", 0); this.stop();
+      } else if (e.error === "audio-capture") {
+        status("麥克風被其他 App（通話、錄音、視訊）占用，請先關掉再試。", 0); this.stop();
       } else if (e.error === "network") status("語音辨識需要網路，請檢查連線。");
     };
     rec.onend = () => {
       if (this.rec !== rec) return;
+      clearTimeout(this.idleTimer);
       if (this.single) return this.stop();
-      if (this.active && !this.paused) setTimeout(() => this.active && !this.paused && this._spawn(), 100);
+      if (!this.active || this.paused || this.stuck) return;
+      // 一啟動就結束、又沒聽到東西：連續 3 次代表卡住了
+      if (!gotResult && Date.now() - t0 < 1000) this.fails++;
+      if (this.fails >= 3) return this._stuck();
+      if (Date.now() - this.quietSince > 12000) this._state("quiet");
+      else this._state("restart");
+      setTimeout(() => this.active && !this.paused && !this.stuck && this._spawn(), 60);
     };
     this.rec = rec;
-    try { rec.start(); } catch {}
+    try { rec.start(); } catch { return this._stuck(); }
+    // 2 秒內都沒真的開始收音 → 卡住
+    this.startTimer = setTimeout(() => { if (this.rec === rec && !started && !this.single) this._stuck(); }, 2000);
+    this._armIdle(rec);
   }
+  // 連續模式：20 秒沒有任何結果就重開一次（避免辨識器默默停擺）
+  _armIdle(rec) {
+    clearTimeout(this.idleTimer);
+    if (this.single) return;
+    this.idleTimer = setTimeout(() => { if (this.rec === rec) try { rec.stop(); } catch {} }, 20000);
+  }
+  _stuck() {
+    if (!this.active) return;
+    this.stuck = true;
+    const r = this.rec; this.rec = null;
+    try { r?.abort(); } catch {}
+    this._state("stuck");
+  }
+  // 使用者點擊時呼叫：在「有點擊」的情況下重開，iPhone 才會允許
+  kick() { this.stuck = false; this.fails = 0; this.quietSince = Date.now(); this._state("restart"); this._spawn(); }
   pause() { if (!this.active || this.single) return; this.paused = true; try { this.rec?.stop(); } catch {} }
-  resume() { if (!this.active || !this.paused) return; this.paused = false; this._spawn(); }
+  resume() { if (!this.active || !this.paused) return; this.paused = false; if (!this.stuck) this._spawn(); }
   stop() {
     const was = this.active;
-    this.active = false; this.paused = false;
+    this.active = false; this.paused = false; this.stuck = false;
+    clearTimeout(this.startTimer); clearTimeout(this.idleTimer);
     const r = this.rec; this.rec = null;
     try { r?.abort(); } catch {}
     if (was) { wakeLock(false); this.onStop?.(); }
@@ -247,11 +295,32 @@ const live = makeTranslator("ja", {
   fail(n, msg) { n.classList.remove("interim"); n.querySelector(".tgt").textContent = "翻譯失敗：" + msg; },
   speak(out) { if (S.liveSpeak) speak(out, "zh"); },
 });
-function setLiveMic(on) { const b = $("#liveMic"); b.classList.toggle("on", on); b.textContent = on ? "⏹ 停止" : "🎙 開始聽"; }
+function setLiveMic(on) {
+  const b = $("#liveMic"); b.classList.toggle("on", on); b.classList.remove("stuck");
+  b.textContent = on ? "⏹ 停止" : "🎙 開始聽";
+  $("#liveState").hidden = !on;
+}
+const LIVE_STATE = {
+  listening: ["●", "聆聽中…把手機下方的麥克風朝向喇叭"],
+  hearing: ["●", "收到聲音，辨識中"],
+  restart: ["●", "聆聽中…"],
+  quiet: ["●", "還沒聽到日文：靠近喇叭一點，或等下一段廣播"],
+  stuck: ["⏸", "收音已暫停（iPhone 需要你點一下才能繼續）"],
+};
+function liveState(st) {
+  const [dot, msg] = LIVE_STATE[st] || LIVE_STATE.listening;
+  const el = $("#liveState");
+  el.dataset.st = st; el.querySelector(".dot").textContent = dot; el.querySelector(".msg").textContent = msg;
+  const b = $("#liveMic");
+  b.classList.toggle("stuck", st === "stuck");
+  b.textContent = st === "stuck" ? "▶ 點一下繼續聽" : "⏹ 停止";
+}
 $("#liveMic").onclick = () => {
   if (!listener) return;
+  if (listener.active && listener.stuck) return listener.kick();
   if (listener.active) return listener.stop();
   listener.start(LANG.ja.sr, false, {
+    onState: liveState,
     onInterim: (t) => live.interim(t),
     onFinal: (t) => live.final(t),
     onStop: () => { setLiveMic(false); if (liveCur && !liveCur.dataset.src) { liveCur.remove(); liveCur = null; } },
