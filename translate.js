@@ -34,6 +34,8 @@ export const phraseHit = (text, from) => PH[from].get(norm(text));
 
 // ---- 1. Chrome 內建離線翻譯 ----
 const devices = {};
+const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), ms))]);
+// 只用「語言包已經在手機裡」的離線翻譯；還沒下載就在背景下載，這次先跳過，絕不卡住
 export async function prepareDevice(from, to) {
   if (!("Translator" in self)) return null;
   const k = from + to;
@@ -41,21 +43,57 @@ export async function prepareDevice(from, to) {
   devices[k] = null;
   try {
     const opts = { sourceLanguage: LANG[from].dev, targetLanguage: LANG[to].dev };
-    const a = await self.Translator.availability(opts);
+    const a = await withTimeout(self.Translator.availability(opts), 400);
     if (a === "unavailable") return null;
-    devices[k] = await self.Translator.create(opts); // 第一次可能需要下載語言包（要使用者點擊觸發）
-  } catch { devices[k] = null; }
+    const job = self.Translator.create(opts).then((t) => (devices[k] = t)).catch(() => {});
+    if (a === "available") await withTimeout(job, 1500);
+  } catch {}
   return devices[k];
 }
 
-// ---- 2. Google 網頁翻譯 ----
+// ---- 2. Google 網頁翻譯（非正式介面：請求太多會被暫時封鎖 → 自動改走備援 1 分鐘） ----
+let googleBlockedUntil = 0;
+export const googleBlocked = () => Date.now() < googleBlockedUntil;
 async function viaFree(text, from, to) {
   const url = "https://translate.googleapis.com/translate_a/single?client=gtx&dt=t"
     + `&sl=${LANG[from].tr}&tl=${LANG[to].tr}&q=${encodeURIComponent(text)}`;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`免費翻譯暫時無法使用（${res.status}），可在設定改用 Claude`);
+  let res;
+  try { res = await fetch(url); } catch { res = null; }
+  if (!res || !res.ok) {
+    googleBlockedUntil = Date.now() + 60000;
+    throw new Error("Google 翻譯暫時擋下了（請求太多）");
+  }
   const j = await res.json();
   return (j[0] || []).map((x) => x[0]).join("").trim();
+}
+
+// ---- 2b. MyMemory 公開翻譯（免金鑰，每天約 5000 字，品質普通，當最後備援） ----
+async function viaMyMemory(text, from, to) {
+  const url = `https://api.mymemory.translated.net/get?langpair=${LANG[from].tr}|${LANG[to].tr}&q=${encodeURIComponent(text)}`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`備援翻譯失敗（${res.status}）`);
+  const j = await res.json();
+  if (j.responseStatus && Number(j.responseStatus) !== 200) throw new Error("備援翻譯今日額度已用完");
+  return (j.responseData?.translatedText || "").trim();
+}
+
+// ---- 2c. Gemini（Google 官方 API，免費額度，速度快、不會被封鎖） ----
+async function viaGemini(text, from, key, model) {
+  const m = model || "gemini-flash-lite-latest";
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: SYSTEM[from] }] },
+      contents: [{ role: "user", parts: [{ text }] }],
+      generationConfig: { temperature: 0, maxOutputTokens: 512 },
+    }),
+  });
+  if (res.status === 400 || res.status === 403) throw new Error("Gemini 金鑰或模型名稱不正確");
+  if (res.status === 429) throw new Error("Gemini 免費額度用完，請稍後再試");
+  if (!res.ok) throw new Error(`Gemini 錯誤 ${res.status}`);
+  const j = await res.json();
+  return (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("").trim();
 }
 
 // ---- 3. Claude Haiku 5.5 ----
@@ -107,16 +145,26 @@ export async function translate(text, from, o = {}) {
   return job;
 }
 
+// 依序嘗試，前一個失敗就換下一個
 async function run(text, from, to, o) {
-  let out;
-  if (o.engine === "claude") {
-    out = await viaClaude(text, from, o.claudeKey);
-  } else {
-    const dev = o.engine === "free" ? null : await prepareDevice(from, to);
-    if (dev) {
-      try { out = await dev.translate(text); } catch { out = null; }
-    }
-    if (!out) out = await viaFree(text, from, to);
+  const steps = [];
+  const gem = () => viaGemini(text, from, o.geminiKey, o.geminiModel);
+  const cla = () => viaClaude(text, from, o.claudeKey);
+  if (o.engine === "gemini" && o.geminiKey) steps.push(gem);
+  if (o.engine === "claude" && o.claudeKey) steps.push(cla);
+  if (o.engine === "auto") steps.push(async () => {
+    const dev = await prepareDevice(from, to);
+    if (!dev) throw new Error("no device translator");
+    return withTimeout(dev.translate(text), 1500);
+  });
+  if (!googleBlocked()) steps.push(() => viaFree(text, from, to));
+  // 備援：有金鑰的先用，最後用公開翻譯
+  if (o.geminiKey && o.engine !== "gemini") steps.push(gem);
+  if (o.claudeKey && o.engine !== "claude") steps.push(cla);
+  if (!o.interim) steps.push(() => viaMyMemory(text, from, to));
+  let lastErr;
+  for (const step of steps) {
+    try { const out = await step(); if (out) return out; } catch (e) { lastErr = e; }
   }
-  return out;
+  throw lastErr || new Error("目前沒有可用的翻譯服務");
 }

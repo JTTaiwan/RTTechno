@@ -1,4 +1,4 @@
-import { LANG, translate, prepareDevice, warmClaude, phraseHit } from "./translate.js";
+import { LANG, translate, prepareDevice, warmClaude, phraseHit, googleBlocked } from "./translate.js";
 import { PHRASES } from "./phrases.js";
 
 const $ = (s) => document.querySelector(s);
@@ -7,13 +7,13 @@ const other = (l) => (l === "ja" ? "zh" : "ja");
 
 // ---------- 設定 ----------
 const DEFAULTS = {
-  mode: "talk", engine: "auto", claudeKey: "", fontSize: 24, rate: 1.1, endMs: "700",
+  mode: "talk", engine: "auto", claudeKey: "", geminiKey: "", geminiModel: "", fontSize: 24, rate: 1.1, endMs: "700",
   speakJa: true, speakZh: false, flip: true, liveSpeak: false, liveShowSrc: true,
 };
 const S = { ...DEFAULTS };
 try { Object.assign(S, JSON.parse(localStorage.getItem("rt-jp") || "{}")); } catch {}
 const save = () => { try { localStorage.setItem("rt-jp", JSON.stringify(S)); } catch {} };
-const tOpts = (extra) => ({ engine: S.engine, claudeKey: S.claudeKey, ...extra });
+const tOpts = (extra) => ({ engine: S.engine, claudeKey: S.claudeKey, geminiKey: S.geminiKey, geminiModel: S.geminiModel, ...extra });
 
 let statusTimer;
 function status(msg, ms = 4000) {
@@ -158,21 +158,25 @@ function speak(text, lang, after) {
 
 // ---------- 邊說邊翻：暫譯先送出，定稿時多半已在快取裡 → 幾乎零等待 ----------
 function makeTranslator(from, render) {
-  let timer = null, seq = 0, last = "";
-  const delay = () => (S.engine === "claude" ? 450 : 150);
+  let timer = null, seq = 0, last = "", lastSent = 0;
+  const usesKey = () => (S.engine === "gemini" && S.geminiKey) || (S.engine === "claude" && S.claudeKey);
   return {
     interim(text) {
       render.interimSrc(text);
       if (text.length < 2 || text === last) return;
+      // Google 被擋、又沒有金鑰時：不送暫譯，留給講完那一句
+      if (!usesKey() && googleBlocked() && !S.geminiKey && !S.claudeKey) return;
       clearTimeout(timer);
+      // 暫譯最多每 0.7 秒送一次，避免請求太多被封鎖
+      const wait = Math.max(usesKey() ? 450 : 150, 700 - (Date.now() - lastSent));
       timer = setTimeout(async () => {
-        last = text;
+        last = text; lastSent = Date.now();
         const my = ++seq;
         try {
-          const out = await translate(text, from, tOpts());
+          const out = await translate(text, from, tOpts({ interim: true }));
           if (my === seq) render.interimTgt(out);
         } catch {}
-      }, delay());
+      }, wait);
     },
     async final(text) {
       if (!text) return;
@@ -181,10 +185,15 @@ function makeTranslator(from, render) {
       const node = render.finalize(text);
       const t0 = performance.now();
       try {
-        const out = await translate(text, from, tOpts());
+        let out;
+        try { out = await translate(text, from, tOpts()); }
+        catch { await new Promise((r) => setTimeout(r, 800)); out = await translate(text, from, tOpts()); } // 自動重試一次
         render.done(node, out, Math.round(performance.now() - t0));
         render.speak?.(out);
-      } catch (e) { render.fail(node, e.message || String(e)); }
+      } catch (e) {
+        const hasKey = S.geminiKey || S.claudeKey;
+        render.fail(node, (e.message || String(e)) + (hasKey ? "" : "。建議到 ⚙︎ 設定填 Gemini 金鑰（免費）當備援"));
+      }
     },
     reset() { clearTimeout(timer); ++seq; last = ""; },
   };
@@ -374,7 +383,7 @@ $$(".tab").forEach((t) => (t.onclick = () => setMode(t.dataset.mode)));
 
 function applyLook() { document.documentElement.style.setProperty("--fs", S.fontSize + "px"); }
 function showEngineFields() { $$("[data-engine]").forEach((f) => (f.hidden = f.dataset.engine !== S.engine)); }
-["engine", "claudeKey", "fontSize", "rate", "endMs"].forEach((id) => {
+["engine", "claudeKey", "geminiKey", "geminiModel", "fontSize", "rate", "endMs"].forEach((id) => {
   const el = $("#" + id); el.value = S[id];
   el.addEventListener("input", () => { S[id] = el.value; save(); applyLook(); showEngineFields(); warm(); });
 });
@@ -396,7 +405,7 @@ $("#testEngine").onclick = async () => {
 
 // ---------- 預熱：先建好連線與離線翻譯，第一句就快 ----------
 function warm() {
-  if (S.engine === "claude") warmClaude(S.claudeKey).catch(() => {});
+  if (S.claudeKey) warmClaude(S.claudeKey).catch(() => {});
   else if (S.engine === "auto") { prepareDevice("ja", "zh"); prepareDevice("zh", "ja"); }
   if (S.engine !== "claude") fetch("https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl=ja&tl=zh-TW&q=%E3%81%AF%E3%81%84").catch(() => {});
 }

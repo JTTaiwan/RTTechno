@@ -91,12 +91,17 @@
     <h2>設定</h2>
     <label>翻譯方式
       <select id="engine">
-        <option value="auto">最快（自動：手機內建離線翻譯 → Google 翻譯）</option>
-        <option value="free">Google 翻譯（免金鑰）</option>
-        <option value="claude">Claude Haiku 5.5（較懂口語與敬語，稍慢，需金鑰）</option>
+        <option value="auto">最快（免金鑰：Google 翻譯，被擋時自動換備援）</option>
+        <option value="gemini">Gemini（穩定、不會被擋，需免費金鑰）</option>
+        <option value="claude">Claude Haiku 5.5（最懂口語與敬語，需金鑰）</option>
       </select>
     </label>
-    <label data-engine="claude">Claude API 金鑰 <input id="claudeKey" type="password" autocomplete="off" placeholder="sk-ant-…"></label>
+    <fieldset>
+      <legend>備援金鑰（選填，填了就不怕 Google 被擋）</legend>
+      <label>Gemini API 金鑰（aistudio.google.com 免費申請）<input id="geminiKey" type="password" autocomplete="off" placeholder="AIza…"></label>
+      <label>Gemini 模型（通常不用改）<input id="geminiModel" autocomplete="off" placeholder="gemini-flash-lite-latest"></label>
+      <label>Claude API 金鑰 <input id="claudeKey" type="password" autocomplete="off" placeholder="sk-ant-…"></label>
+    </fieldset>
     <label>字體大小 <input id="fontSize" type="range" min="16" max="44" step="1"></label>
     <label>停頓多久算講完（越短越快，太短會把一句話切斷）
       <select id="endMs">
