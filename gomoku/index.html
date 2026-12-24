@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>連線五子棋</title>
+<style>
+:root{--bg:#a63a2b;--ink:#fff4e2;--wood:#e9bd74;--line:#6b4218;--dark:#4e1710}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);font:17px/1.5 "PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif}
+main{max-width:640px;margin:auto;padding:16px 12px 32px}
+h1{font-size:34px;line-height:1.1;margin:4px 0 12px}
+p{margin:8px 0}
+button,input{font:inherit;min-height:46px;border-radius:8px;border:2px solid var(--ink);padding:6px 16px}
+button{background:transparent;color:var(--ink);font-weight:600;cursor:pointer}
+button.main{background:var(--ink);color:var(--dark)}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid #ffd34d;outline-offset:2px}
+input{background:#fff;color:#222;width:9em;text-transform:uppercase;letter-spacing:.1em}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:12px 0}
+#players{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:8px}
+.pl{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:8px;background:var(--dark);border:2px solid transparent}
+.pl.on{border-color:#ffd34d}
+.pl b{margin-left:auto;font-size:22px}
+.dot{width:24px;height:24px;border-radius:50%;flex:none;background:radial-gradient(circle at 35% 30%,#777,#0a0a0a 65%)}
+.dot.w{background:radial-gradient(circle at 35% 30%,#fff,#cfc8bb)}
+#status{font-size:20px;font-weight:700;min-height:1.5em}
+#board{display:block;width:100%;max-height:82vh;background:var(--wood);border-radius:8px;box-shadow:0 6px 0 var(--dark);touch-action:manipulation;cursor:pointer}
+.box{background:var(--dark);border-radius:8px;padding:10px 14px;margin:10px 0}
+#code{font-size:28px;letter-spacing:.15em}
+</style>
+</head>
+<body>
+<main>
+  <h1>連線五子棋</h1>
+
+  <section id="home">
+    <p>先連成五顆的人獲勝。開一個房間，把連結傳給朋友就能對戰。</p>
+    <div class="row"><button class="main" id="create">開房間</button><button id="local">同一台裝置兩人玩</button></div>
+    <form class="row" id="joinForm"><input id="codeIn" maxlength="6" placeholder="房號" aria-label="房號" autocomplete="off"><button>加入房間</button></form>
+    <p id="homeMsg" role="alert"></p>
+  </section>
+
+  <section id="game" hidden>
+    <div id="players">
+      <div class="pl"><i class="dot"></i><span></span><b></b></div>
+      <div class="pl"><i class="dot w"></i><span></span><b></b></div>
+    </div>
+    <p id="status" role="status"></p>
+    <div class="box" id="invite" hidden>
+      房號 <b id="code"></b>
+      <div class="row"><button class="main" id="copy">複製邀請連結</button></div>
+      <p id="linkText" style="overflow-wrap:anywhere"></p>
+    </div>
+    <div class="box" id="ask" hidden>對方想悔棋，同意嗎？
+      <div class="row"><button class="main" id="yes">同意</button><button id="no">不同意</button></div>
+    </div>
+    <svg id="board" viewBox="0 0 600 600" tabindex="0" role="application" aria-label="15×15 棋盤，方向鍵移動、Enter 落子"></svg>
+    <div class="row">
+      <button class="main" id="again">再來一局</button>
+      <button id="undo">悔棋</button><button id="resign">認輸</button><button id="leave">離開</button>
+    </div>
+    <div class="box" id="sure" hidden><span></span>
+      <div class="row"><button class="main" id="sureYes">確定</button><button id="sureNo">取消</button></div>
+    </div>
+  </section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const N = 15, CELL = 40, PREFIX = 'gomoku-tw-';
+const CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const store = {
+  get(k){ try { return JSON.parse(sessionStorage.getItem(k)); } catch { return null; } },
+  set(k, v){ try { v === null ? sessionStorage.removeItem(k) : sessionStorage.setItem(k, JSON.stringify(v)); } catch {} }
+};
+const rand = n => Array.from(crypto.getRandomValues(new Uint32Array(n)), x => CHARS[x % CHARS.length]).join('');
+
+// ---- 規則。角色：0 = 房主，1 = 客人；顏色：0 = 黑（先手），1 = 白 ----
+const fresh = () => ({ moves: [], black: 0, winner: null, line: [], score: [0, 0], ask: null });
+let S = fresh();
+const turnRole = () => S.moves.length % 2 === 0 ? S.black : 1 - S.black;
+const over = () => S.winner !== null;
+
+function winLine(moves){
+  const last = moves[moves.length - 1], c = (moves.length - 1) % 2;
+  const mine = new Set(moves.filter((_, k) => k % 2 === c));
+  const x0 = last % N, y0 = Math.floor(last / N);
+  for (const [dx, dy] of [[1,0],[0,1],[1,1],[1,-1]]) {
+    const line = [last];
+    for (const s of [1, -1])
+      for (let x = x0 + dx*s, y = y0 + dy*s; x >= 0 && y >= 0 && x < N && y < N && mine.has(y*N + x); x += dx*s, y += dy*s) line.push(y*N + x);
+    if (line.length >= 5) return line;
+  }
+  return null;
+}
+
+// 所有動作都由房主這端（或單機）判定，回傳是否有改變
+function act(role, m){
+  if (m.a === 'move') {
+    if (over() || S.ask !== null || role !== turnRole() || m.n !== S.moves.length) return false;
+    if (!Number.isInteger(m.i) || m.i < 0 || m.i >= N*N || S.moves.includes(m.i)) return false;
+    S.moves.push(m.i);
+    const w = winLine(S.moves);
+    if (w) { S.winner = role; S.line = w; S.score[role]++; }
+    else if (S.moves.length === N*N) S.winner = 'draw';
+  } else if (m.a === 'undo') {
+    if (over() || S.ask !== null || !canUndo(role)) return false;
+    if (mode === 'local') S.moves.pop(); else S.ask = role;
+  } else if (m.a === 'reply') {
+    if (S.ask === null || S.ask === role) return false;
+    if (m.ok === true) S.moves.splice(turnRole() === S.ask ? -2 : -1);
+    S.ask = null;
+  } else if (m.a === 'resign') {
+    if (over() || !S.moves.length) return false;
+    S.winner = 1 - role; S.score[1 - role]++; S.ask = null;
+  } else if (m.a === 'new') {
+    if (!over()) return false;
+    S = { ...fresh(), black: 1 - S.black, score: S.score };
+  } else return false;
+  return true;
+}
+const canUndo = role => S.moves.length >= (mode === 'local' || turnRole() !== role ? 1 : 2);
+
+// ---- 連線 ----
+let mode = null, me = 0, code = '', peer = null, conn = null, linked = false, seen = 0, note = '', retry = 0, tries = 0;
+
+const send = m => { if (conn && conn.open) conn.send(m); };
+function sync(){ if (mode === 'host') { store.set('room', { code, S }); send({ s: S }); } render(); }
+function doAct(m){
+  if (mode === 'guest') { if (linked) send(m); }
+  else { const role = mode === 'local' ? (m.a === 'move' || m.a === 'resign' ? turnRole() : 0) : me; if (act(role, m)) sync(); }
+}
+function setLinked(v){ linked = v; if (v) { seen = Date.now(); note = ''; tries = 0; } render(); }
+
+function openPeer(id){
+  if (typeof Peer === 'undefined') { fail('連線元件載入失敗，請檢查網路後重新整理。'); return; }
+  const p = peer = id ? new Peer(id) : new Peer();
+  p.on('open', () => { if (p !== peer) return; note = ''; if (mode === 'guest') dial(); render(); });
+  p.on('connection', c => mode === 'host' && p === peer ? accept(c) : c.close());
+  p.on('disconnected', () => { if (p === peer) later(() => { if (!p.destroyed && p.disconnected) p.reconnect(); }); });
+  p.on('error', e => {
+    if (p !== peer) return;
+    if (e.type === 'peer-unavailable') { note = '找不到房間，可能是房號錯了或房主暫時離線，持續重試中…'; later(dial); }
+    else if (e.type === 'unavailable-id') { note = '正在取回房間…'; later(() => openAgain(id)); }
+    else if (!linked) { note = '連線不順，重試中…'; if (p.destroyed) later(() => openAgain(id)); else if (mode === 'guest') later(dial); }
+    render();
+  });
+}
+function openAgain(id){ const p = peer; peer = null; if (p) p.destroy(); openPeer(id); }
+function later(fn){ clearTimeout(retry); retry = setTimeout(() => { if (mode === 'host' || mode === 'guest') fn(); }, 2500); }
+
+function accept(c){
+  const token = c.metadata && c.metadata.token;
+  c.on('open', () => {
+    if (conn && conn !== c && linked && conn.metadata.token !== token) { c.send({ full: true }); setTimeout(() => c.close(), 800); return; }
+    const old = conn; conn = c; if (old && old !== c) old.close();
+    setLinked(true); send({ s: S });
+  });
+  c.on('data', m => {
+    if (c !== conn || !m || typeof m !== 'object') return;
+    seen = Date.now(); if (!linked) setLinked(true);
+    if (m.a !== 'ping' && act(1, m)) sync();
+  });
+  c.on('close', () => { if (c === conn) setLinked(false); });
+}
+function dial(){
+  if (mode !== 'guest' || !peer || linked) return;
+  if (peer.destroyed) return openAgain();
+  if (peer.disconnected) { peer.reconnect(); return later(dial); }
+  let token = store.get('token'); if (!token) store.set('token', token = rand(12));
+  const old = conn, c = conn = peer.connect(PREFIX + code, { reliable: true, metadata: { token } });
+  if (old) old.close();
+  c.on('open', () => { if (c === conn) { clearTimeout(retry); setLinked(true); } });
+  c.on('data', m => {
+    if (c !== conn || !m) return;
+    seen = Date.now();
+    if (m.full) { fail('這個房間已經有兩個人了。'); return; }
+    if (m.s) { S = m.s; if (preview !== null && S.moves.includes(preview)) preview = null; render(); }
+  });
+  c.on('close', () => { if (c === conn) { setLinked(false); later(dial); } });
+  if (++tries > 3) note = '還是連不上。請確認房主開著頁面；若仍不行，其中一方換個網路（例如改用 Wi-Fi）試試。';
+  clearTimeout(retry); retry = setTimeout(dial, 12000); // 打洞卡住時重撥
+}
+setInterval(() => {
+  if (!conn || !linked) return;
+  send(mode === 'host' ? { ping: 1 } : { a: 'ping' });
+  if (Date.now() - seen > 12000) { setLinked(false); if (mode === 'guest') dial(); }
+}, 3000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) seen = Date.now(); });
+
+function start(m, room){
+  mode = m; me = m === 'guest' ? 1 : 0; code = room || ''; S = fresh(); preview = null; note = ''; tries = 0; linked = false;
+  $('homeMsg').textContent = '';
+  if (m !== 'local') history.replaceState(null, '', '#' + code);
+  if (m === 'host') {
+    const saved = store.get('room'); if (saved && saved.code === code) S = saved.S;
+    store.set('room', { code, S }); openPeer(PREFIX + code);
+  }
+  if (m === 'guest') openPeer();
+  render();
+}
+function quit(msg){
+  clearTimeout(retry); mode = null; const p = peer; peer = conn = null; linked = false; if (p) p.destroy();
+  store.set('room', null); history.replaceState(null, '', location.pathname + location.search);
+  $('sure').hidden = true; $('homeMsg').textContent = msg || ''; render();
+}
+const fail = msg => quit(msg);
+
+// ---- 畫面 ----
+let preview = null;
+const pos = i => [20 + (i % N) * CELL, 20 + Math.floor(i / N) * CELL];
+const isOn = () => mode === 'local' || linked;
+const myTurn = () => isOn() && !over() && S.ask === null && (mode === 'local' || turnRole() === me);
+
+function render(){
+  $('home').hidden = !!mode; $('game').hidden = !mode;
+  if (!mode) return;
+  document.querySelectorAll('.pl').forEach((el, color) => {
+    const role = color === 0 ? S.black : 1 - S.black;
+    el.querySelector('span').textContent = mode === 'local' ? (role ? '玩家二' : '玩家一') : role === me ? '你' : '對手';
+    el.querySelector('b').textContent = Number(S.score[role]) || 0;
+    el.classList.toggle('on', !over() && turnRole() === role);
+  });
+  const side = S.moves.length % 2 ? '白棋' : '黑棋';
+  let t;
+  if (!isOn()) t = note || (mode === 'guest' ? '連線中…' : S.moves.length || S.score[0] + S.score[1] ? '對手離線，等對方回來…' : '等朋友加入…');
+  else if (S.winner === 'draw') t = '棋盤滿了，和局！';
+  else if (over()) t = mode === 'local' ? (S.winner ? '玩家二' : '玩家一') + '獲勝！' : S.winner === me ? '你贏了！' : '你輸了，再來一局？';
+  else if (S.ask !== null) t = S.ask === me ? '等對方同意悔棋…' : '對方提出悔棋';
+  else if (mode === 'local') t = '輪到' + side;
+  else t = turnRole() === me ? '輪到你下（' + side + '）' : '等對手下…';
+  if (preview !== null && myTurn()) t = '再點一次同一格確定落子';
+  $('status').textContent = t;
+  $('invite').hidden = mode !== 'host' || linked;
+  $('code').textContent = code; $('linkText').textContent = link();
+  $('ask').hidden = mode === 'local' || S.ask === null || S.ask === me || !linked;
+  $('again').hidden = !over(); $('again').disabled = !isOn();
+  $('undo').hidden = $('resign').hidden = over();
+  $('undo').disabled = !isOn() || S.ask !== null || !canUndo(me);
+  $('resign').disabled = !isOn() || !S.moves.length;
+  drawBoard();
+}
+const link = () => location.href.split('#')[0] + '#' + code;
+
+function drawBoard(){
+  let h = '<defs><radialGradient id="b" cx=".35" cy=".3"><stop stop-color="#777"/><stop offset=".7" stop-color="#0a0a0a"/></radialGradient><radialGradient id="w" cx=".35" cy=".3"><stop stop-color="#fff"/><stop offset="1" stop-color="#cfc8bb"/></radialGradient></defs><path stroke="#6b4218" stroke-width="1.5" d="';
+  for (let k = 0; k < N; k++) h += `M20 ${20+k*CELL}H580M${20+k*CELL} 20V580`;
+  h += '"/>';
+  for (const i of [48, 56, 112, 168, 176]) { const [x, y] = pos(i); h += `<circle cx="${x}" cy="${y}" r="4.5" fill="#6b4218"/>`; }
+  S.moves.forEach((i, k) => {
+    const [x, y] = pos(Number(i));
+    h += `<circle cx="${x}" cy="${y+2}" r="17.5" fill="#0004"/><circle class="stone" cx="${x}" cy="${y}" r="17.5" fill="url(#${k % 2 ? 'w' : 'b'})"/>`;
+    if (k === S.moves.length - 1) h += `<circle cx="${x}" cy="${y}" r="5" fill="#e03a2a"/>`;
+  });
+  for (const i of S.line) { const [x, y] = pos(Number(i)); h += `<circle cx="${x}" cy="${y}" r="17" fill="none" stroke="#e03a2a" stroke-width="4"/>`; }
+  if (preview !== null && myTurn()) { const [x, y] = pos(preview); h += `<circle cx="${x}" cy="${y}" r="17" fill="url(#${S.moves.length % 2 ? 'w' : 'b'})" opacity=".55"/><circle cx="${x}" cy="${y}" r="19" fill="none" stroke="#e03a2a" stroke-width="3"/>`; }
+  $('board').innerHTML = h;
+}
+function place(i){ preview = null; doAct({ a: 'move', i, n: S.moves.length }); render(); }
+
+let touch = false;
+$('board').addEventListener('pointerdown', e => { touch = e.pointerType !== 'mouse'; });
+$('board').addEventListener('click', e => {
+  if (!myTurn()) return;
+  const p = new DOMPoint(e.clientX, e.clientY).matrixTransform($('board').getScreenCTM().inverse());
+  const x = Math.round((p.x - 20) / CELL), y = Math.round((p.y - 20) / CELL), i = y*N + x;
+  if (x < 0 || y < 0 || x >= N || y >= N || S.moves.includes(i)) return;
+  if (!touch || preview === i) place(i); else { preview = i; render(); } // 手機格子小，點兩次才落子
+});
+$('board').addEventListener('keydown', e => {
+  const d = { ArrowLeft: [-1,0], ArrowRight: [1,0], ArrowUp: [0,-1], ArrowDown: [0,1] }[e.key];
+  if (!myTurn() || (!d && e.key !== 'Enter')) return;
+  e.preventDefault();
+  if (d) {
+    const c = preview ?? 112, clamp = v => Math.max(0, Math.min(N - 1, v));
+    preview = preview === null ? c : clamp(Math.floor(c / N) + d[1]) * N + clamp(c % N + d[0]); render();
+  } else if (preview !== null && !S.moves.includes(preview)) place(preview);
+});
+
+$('create').onclick = () => start('host', rand(6));
+$('local').onclick = () => start('local');
+$('joinForm').onsubmit = e => {
+  e.preventDefault(); const c = $('codeIn').value.trim().toUpperCase();
+  if (/^[A-Z0-9]{6}$/.test(c)) start('guest', c); else $('homeMsg').textContent = '房號是 6 個英文字母或數字。';
+};
+$('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText(link()); $('copy').textContent = '已複製，貼給朋友吧'; }
+  catch { $('copy').textContent = '無法複製，請長按下方連結'; }
+  setTimeout(() => $('copy').textContent = '複製邀請連結', 2500);
+};
+$('again').onclick = () => doAct({ a: 'new' });
+$('undo').onclick = () => { preview = null; doAct({ a: 'undo' }); };
+$('yes').onclick = () => doAct({ a: 'reply', ok: true });
+$('no').onclick = () => doAct({ a: 'reply', ok: false });
+let onSure = null;
+const confirmBox = (text, fn) => { $('sure').querySelector('span').textContent = text; onSure = fn; $('sure').hidden = false; $('sureYes').focus(); };
+$('resign').onclick = () => confirmBox('確定要認輸嗎？', () => doAct({ a: 'resign' }));
+$('leave').onclick = () => confirmBox('確定要離開這一局嗎？', () => quit());
+$('sureYes').onclick = () => { $('sure').hidden = true; onSure(); };
+$('sureNo').onclick = () => { $('sure').hidden = true; };
+
+function fromHash(){
+  const c = location.hash.slice(1).toUpperCase();
+  if (!/^[A-Z0-9]{6}$/.test(c) || (mode && c === code)) return;
+  if (mode) quit();
+  const saved = store.get('room');
+  start(saved && saved.code === c ? 'host' : 'guest', c); // 房主重新整理可接回原局
+}
+addEventListener('hashchange', fromHash);
+fromHash();
+}
+</script>
+</body>
+</html>
